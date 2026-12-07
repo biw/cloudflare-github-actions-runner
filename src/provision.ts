@@ -32,9 +32,13 @@ export interface ProvisionDependencies {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /**
    * Persists the JIT runner identity before the Container can start and GitHub
-   * can deliver an `in_progress` assignment for it.
+   * can deliver an `in_progress` assignment for it. Returning `false` indicates
+   * the job is no longer owned by this runner (for example, it was already
+   * claimed by another runner or cancelled while `generate-jitconfig` was in
+   * flight), so the caller must delete the GitHub runner and skip starting the
+   * Container.
    */
-  onJitRunnerCreated?: (runnerId: number) => Promise<void>;
+  onJitRunnerCreated?: (runnerId: number) => Promise<boolean | void>;
   resourceTrace?: ResourceTraceContainerConfiguration;
   /** Short-lived, runner-scoped cache capability; never an R2 API token. */
   runnerCache?: RunnerCacheContainerConfiguration;
@@ -55,6 +59,7 @@ const defaultDependencies: ProvisionDependencies = {
 export type ProvisionResult =
   | { kind: "started"; runnerName: string; runnerId: number }
   | { kind: "already-active"; runnerName: string }
+  | { kind: "cancelled"; runnerName: string; runnerId: number }
   | { kind: "github-error"; status: number }
   | { kind: "invalid-github-response" }
   | { kind: "invalid-runner-group" }
@@ -181,8 +186,9 @@ export async function provisionRunner(
     return { kind: "invalid-github-response" };
   }
 
+  let recorded: boolean | void;
   try {
-    await dependencies.onJitRunnerCreated?.(jitConfig.runner.id);
+    recorded = await dependencies.onJitRunnerCreated?.(jitConfig.runner.id);
   } catch (error) {
     console.error("Could not record the JIT runner before starting its container", {
       runnerName,
@@ -191,6 +197,10 @@ export async function provisionRunner(
     });
     await deleteGitHubRunner(credentials, jitConfig.runner.id, dependencies);
     return { kind: "container-start-error", runnerId: jitConfig.runner.id };
+  }
+  if (recorded === false) {
+    await deleteGitHubRunner(credentials, jitConfig.runner.id, dependencies);
+    return { kind: "cancelled", runnerName, runnerId: jitConfig.runner.id };
   }
 
   try {

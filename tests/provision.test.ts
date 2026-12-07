@@ -211,6 +211,26 @@ describe("provisionRunner", () => {
     );
   });
 
+  it("cancels and deletes the JIT runner without starting a Container when the job was already reassigned", async () => {
+    const container = runner();
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(jitResponse())
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    const result = await provisionRunner(environment, credentials, container, "cf-container-42-1", standard3, {
+      fetch,
+      onJitRunnerCreated: async () => false,
+    });
+
+    expect(result).toEqual({ kind: "cancelled", runnerName: "cf-container-42-1", runnerId: 123 });
+    expect(container.start).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenLastCalledWith(
+      "https://api.github.com/repos/biw/cloudflare-github-actions-runner/actions/runners/123",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
   it("reports a busy runner so scheduler recovery can retry it", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(new Response(null, { status: 422 }));
 

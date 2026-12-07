@@ -254,7 +254,7 @@ export class RunnerProvisioningWorkflow extends WorkflowEntrypoint<
                   }),
           },
         );
-        if (started.kind === "started" || started.kind === "already-active") {
+        if (started.kind === "started" || started.kind === "already-active" || started.kind === "cancelled") {
           return started;
         }
         if (started.kind === "invalid-runner-group") {
@@ -262,6 +262,9 @@ export class RunnerProvisioningWorkflow extends WorkflowEntrypoint<
         }
         throw new Error(`Runner provisioning failed: ${started.kind}`);
       });
+      if (result.kind === "cancelled") {
+        return result;
+      }
       await scheduler.runnerStarted(plan.runnerName);
       return result;
     } catch (error) {

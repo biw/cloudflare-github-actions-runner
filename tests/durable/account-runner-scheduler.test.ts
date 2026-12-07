@@ -704,4 +704,28 @@ describe("AccountRunnerScheduler JIT cache assignments", () => {
     await scheduler.provisioningFailed(source.jobId, "current workflow failed", replacementName);
     expect((await scheduler.status()).jobs.find((entry) => entry.jobId === source.jobId)?.status).toBe("failed");
   });
+
+  it("returns false from runnerProvisioned when the job was claimed by another runner before JIT creation finished", async () => {
+    const scheduler = env.RUNNER_SCHEDULER.getByName("stale-jit-runner-provisioned");
+    const jobA = job("1900", "cf-standard-3-job-1900", "refs/pull/1900/merge");
+    const jobB = job("1901", "cf-standard-3-job-1901", "refs/pull/1901/merge");
+    await scheduler.submit(jobA);
+    await scheduler.submit(jobB);
+    await provisionRunner(scheduler, jobA.jobId, jobA.runnerName, 19_001);
+    await expect(scheduler.claimProvisioning(jobB.jobId, jobB.runnerName)).resolves.toMatchObject({
+      kind: "provision",
+    });
+
+    // Another runner grabs jobB while jobB's own generate-jitconfig call is still in flight.
+    await scheduler.workflowJobStarted({
+      jobId: jobB.jobId,
+      runnerName: jobA.runnerName,
+      runnerId: 19_001,
+      target,
+      profile,
+    });
+
+    await expect(scheduler.runnerProvisioned(jobB.jobId, jobB.runnerName, 19_002)).resolves.toBe(false);
+    await expect(scheduler.cacheAssignment(jobB.runnerName, "biw/runner-poc")).resolves.toBeUndefined();
+  });
 });
