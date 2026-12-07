@@ -1,5 +1,6 @@
 import { NonRetryableError } from "cloudflare:workflows";
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { z } from "zod";
 
 import {
   CloudflareContainersApiError,
@@ -227,6 +228,28 @@ export class RunnerProvisioningWorkflow extends WorkflowEntrypoint<
         if (token === undefined) {
           throw new NonRetryableError(`No GitHub App installation token is available for ${plan.target.owner}`);
         }
+        // Before provisioning a retry runner (`-rN`), verify on GitHub that
+        // the job has not already completed (for example after a missed
+        // webhook or prior displacement) so finished jobs never spin forever.
+        if (/-r\d+$/u.test(plan.runnerName)) {
+          const jobUrl = `https://api.github.com/repos/${encodeURIComponent(plan.target.owner)}/${encodeURIComponent(plan.target.repository)}/actions/jobs/${encodeURIComponent(plan.jobId)}`;
+          const checkRes = await fetch(jobUrl, {
+            headers: {
+              Accept: "application/vnd.github+json",
+              Authorization: `Bearer ${token}`,
+              "User-Agent": "cloudflare-github-actions-runner",
+              "X-GitHub-Api-Version": "2022-11-28",
+            },
+          });
+          if (checkRes.ok) {
+            const parsed = z.object({ status: z.string().optional() }).safeParse(await checkRes.json());
+            if (parsed.success && parsed.data.status === "completed") {
+              const completed = await scheduler.workflowJobCompleted(plan.jobId);
+              await startRunnerProvisioningWorkflows(this.env, completed.admissions);
+              return { kind: "cancelled" as const, runnerName: plan.runnerName, runnerId: 0 };
+            }
+          }
+        }
         const started = await provisionRunner(
           this.env,
           { ...plan.target, token },
@@ -262,6 +285,9 @@ export class RunnerProvisioningWorkflow extends WorkflowEntrypoint<
         }
         throw new Error(`Runner provisioning failed: ${started.kind}`);
       });
+      if (result.kind === "cancelled") {
+        return result;
+      }
       await scheduler.runnerStarted(plan.runnerName);
       return result;
     } catch (error) {

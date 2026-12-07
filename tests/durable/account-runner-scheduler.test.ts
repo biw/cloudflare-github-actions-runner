@@ -704,4 +704,29 @@ describe("AccountRunnerScheduler JIT cache assignments", () => {
     await scheduler.provisioningFailed(source.jobId, "current workflow failed", replacementName);
     expect((await scheduler.status()).jobs.find((entry) => entry.jobId === source.jobId)?.status).toBe("failed");
   });
+
+  it("does not resurrect a releasing job back to queued when its runner is reassigned to a newer job", async () => {
+    const scheduler = env.RUNNER_SCHEDULER.getByName("no-resurrect-releasing-job");
+    const completedJob = job("1910", "cf-standard-3-job-1910", "refs/pull/1910/merge");
+    const nextJob = job("1911", "cf-standard-3-job-1911", "refs/pull/1911/merge");
+    await scheduler.submit(completedJob);
+    await provisionRunner(scheduler, completedJob.jobId, completedJob.runnerName, 19_101);
+    await scheduler.workflowJobCompleted(completedJob.jobId);
+    expect((await scheduler.status()).jobs.find((entry) => entry.jobId === completedJob.jobId)?.status).toBe(
+      "releasing",
+    );
+
+    await scheduler.submit(nextJob);
+    await scheduler.workflowJobStarted({
+      jobId: nextJob.jobId,
+      runnerName: completedJob.runnerName,
+      runnerId: 19_101,
+      target,
+      profile,
+    });
+
+    const status = await scheduler.status();
+    expect(status.jobs.find((entry) => entry.jobId === completedJob.jobId)?.status).toBe("completed");
+    expect(status.jobs.find((entry) => entry.jobId === nextJob.jobId)?.status).toBe("running");
+  });
 });
