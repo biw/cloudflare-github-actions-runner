@@ -1629,22 +1629,41 @@ export class AccountRunnerScheduler extends DurableObject<WorkerEnvironment> {
     }
 
     const timestamp = now();
-    const retryAttempt = runnerOwner.runner_attempt + 1;
-    const retryRunnerName = `${runnerOwner.runner_name.replace(/-r\d+$/u, "")}-r${retryAttempt}`;
+    if (runnerOwner.status === "releasing") {
+      // GitHub already delivered `workflow_job: completed` for `runnerOwner`.
+      // Never resurrect a completed job back into `queued`; finalize it and
+      // transfer the active slot reservation to `actualJob`.
+      this.ctx.storage.sql.exec(
+        `UPDATE scheduler_jobs
+         SET status = 'completed', slot_id = NULL, runner_id = NULL,
+             recovery_due_at = NULL, runner_cleanup_state = 'none',
+             runner_cleanup_due_at = NULL, updated_at = ?
+         WHERE job_id = ?`,
+        timestamp,
+        runnerOwner.job_id,
+      );
+    } else {
+      const retryAttempt = runnerOwner.runner_attempt + 1;
+      const retryRunnerName = `${runnerOwner.runner_name.replace(/-r\d+$/u, "")}-r${retryAttempt}`;
 
-    this.ctx.storage.sql.exec(
-      `UPDATE scheduler_jobs
-       SET status = 'queued', runner_name = ?, runner_attempt = ?, slot_id = NULL, runner_id = NULL,
-           failure_reason = ?, container_stopped_at = NULL, container_exit_code = NULL,
-           container_stop_reason = NULL, recovery_due_at = NULL, runner_cleanup_state = 'none',
-           runner_cleanup_due_at = NULL, github_assignment_observed = 0, updated_at = ?
-       WHERE job_id = ?`,
-      retryRunnerName,
-      retryAttempt,
-      `JIT runner ${input.runnerName} was assigned to GitHub job ${input.jobId}; retrying with a fresh runner`,
-      timestamp,
-      runnerOwner.job_id,
-    );
+      this.ctx.storage.sql.exec(
+        `UPDATE scheduler_jobs
+         SET status = 'queued', runner_name = ?, runner_attempt = ?, slot_id = NULL, runner_id = NULL,
+             failure_reason = ?, container_stopped_at = NULL, container_exit_code = NULL,
+             container_stop_reason = NULL, recovery_due_at = NULL, runner_cleanup_state = 'none',
+             runner_cleanup_due_at = NULL, github_assignment_observed = 0, updated_at = ?
+         WHERE job_id = ?`,
+        retryRunnerName,
+        retryAttempt,
+        `JIT runner ${input.runnerName} was assigned to GitHub job ${input.jobId}; retrying with a fresh runner`,
+        timestamp,
+        runnerOwner.job_id,
+      );
+      this.recordEvent("github-job-requeued-after-jit-mismatch", {
+        jobId: runnerOwner.job_id,
+        detail: { runnerName: retryRunnerName, assignedJobId: actualJob.job_id, retryAttempt },
+      });
+    }
     this.ctx.storage.sql.exec(
       `UPDATE scheduler_jobs
        SET status = 'running', runner_name = ?, slot_id = ?, runner_id = ?, failure_reason = NULL,
@@ -1666,10 +1685,6 @@ export class AccountRunnerScheduler extends DurableObject<WorkerEnvironment> {
         runnerId: input.runnerId ?? runnerOwner.runner_id,
         fromJobId: runnerOwner.job_id,
       },
-    });
-    this.recordEvent("github-job-requeued-after-jit-mismatch", {
-      jobId: runnerOwner.job_id,
-      detail: { runnerName: retryRunnerName, assignedJobId: actualJob.job_id, retryAttempt },
     });
 
     const admissions = this.admitNext();
